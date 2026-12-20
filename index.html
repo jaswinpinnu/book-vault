@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Book Vault — Your Digital Bookshelf</title>
+  <title>BookVault — Your Digital Bookshelf</title>
   <meta name="description" content="Discover, buy and read digital books with BookVault.">
   <meta name="theme-color" content="#1d1a14">
   <meta name="mobile-web-app-capable" content="yes">
@@ -869,16 +869,8 @@ import {
   query,
   orderBy,
   serverTimestamp,
-  doc,
-  getDoc,
-  updateDoc,
-  setDoc
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
   import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
-import {
-    setPersistence,
-    browserLocalPersistence
-} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 const firebaseConfig = {
   apiKey: "AIzaSyDvAGMwZWs0Swe6voBnrgTEV5Sb0S6MXEQ",
   authDomain: "book-vault-39b48.firebaseapp.com",
@@ -896,7 +888,7 @@ await setPersistence(auth, browserLocalPersistence);
 const db = getFirestore(app);
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
 const root = document.getElementById("app");
-let currentUser = null, books = [], owned = new Set(), activePdf = null, pageNo = 1, zoom = 1.15;
+let currentUser = null, books = [], owned = new Set(), activePdf = null, pageNo = 1, zoom = 1.15, activeRenderTask = null;
 const requestedPage = new URLSearchParams(location.search).get("page");
 const page = requestedPage || "loading";
 const bookId = new URLSearchParams(location.search).get("id");
@@ -920,57 +912,6 @@ document.getElementById("logoutBtn").onclick = async () => {
     button.disabled = false;
   }
 };
-  async function approvePayment(customerUid, requestId) {
-  try {
-    const requestRef = doc(
-      db,
-      "users",
-      customerUid,
-      "requests",
-      requestId
-    );
-
-    const requestSnap = await getDoc(requestRef);
-
-    if (!requestSnap.exists()) {
-      throw new Error("Payment request not found");
-    }
-
-    const payment = requestSnap.data();
-    const bookId = payment.bookId;
-
-    if (!bookId) {
-      throw new Error("Book ID missing");
-    }
-
-    // Unlock the book
-    const purchaseRef = doc(
-      db,
-      "users",
-      customerUid,
-      "purchases",
-      bookId
-    );
-
-    await setDoc(purchaseRef, {
-      bookId,
-      bookTitle: payment.bookTitle,
-      status: "approved",
-      purchasedAt: serverTimestamp()
-    });
-
-    // Approve the payment request
-    await updateDoc(requestRef, {
-      status: "approved"
-    });
-
-    alert("Payment approved! Book unlocked.");
-
-  } catch (error) {
-    console.error(error);
-    alert("Approval failed: " + error.message);
-  }
-}
 const MANUAL_BOOKS = [
   {
     id: "mens fashions",
@@ -1315,7 +1256,6 @@ root.innerHTML = `
             </button>
             <div class="message" id="authMessage"></div>
         </form>
-        ${register ? `
            <button type="button" class="google-btn" id="googleSignInBtn">
     <svg class="google-logo"
          xmlns="http://www.w3.org/2000/svg"
@@ -1333,7 +1273,6 @@ root.innerHTML = `
     </svg>
     Continue with Google
 </button>
-        ` : ""}
 
         ${!register ? `
           <p>
@@ -1382,8 +1321,6 @@ root.innerHTML = `
       }
     };
   }
-  const forgot=document.getElementById("forgotPassword");
-  if(forgot)forgot.onclick=async e=>{e.preventDefault();const email=document.getElementById("email").value.trim(),msg=document.getElementById("authMessage");if(!email){msg.textContent="Enter your email address first.";return;}try{await sendPasswordResetEmail(auth,email);msg.style.color="var(--green)";msg.textContent="Password reset email sent. Check your inbox."; }catch(err){msg.textContent=err.message;}};
 }
 async function renderLibrary(){
   if(!currentUser){root.innerHTML=`<section class="panel">${shell("My Library","Log in to see your purchased books.")}<a class="btn" href="?page=login">Login</a></section>`;return;}
@@ -1397,11 +1334,41 @@ async function renderCheckout(){
   await loadBooks();const b=books.find(x=>x.id===bookId);
   if(!b){root.innerHTML=empty("Book not found.");return;}
   const upiUri=`upi://pay?${new URLSearchParams({pa:STORE_UPI_ID,pn:STORE_UPI_NAME,am:Number(b.price).toFixed(2),cu:"INR",tn:`BookVault ${b.id}`})}`;
-  root.innerHTML=`${shell("Checkout & payment","Complete your UPI payment, then submit the transaction reference.")}<div class="checkout"><section class="panel"><div class="eyebrow">Order summary</div><h2>${esc(b.title)}</h2><p class="muted">By ${esc(b.author||"BookVault")}</p><h2>${money(b.price)}</h2><div class="notice">Please pay the exact amount. Your book will be unlocked only after an administrator verifies your payment.</div></section><section class="panel"><div class="eyebrow">Pay using UPI</div><div class="qr" id="qr"><div id="qrCode"></div></div><p style="text-align:center">Pay to <strong>${esc(STORE_UPI_ID)}</strong></p><p style="text-align:center"><a class="btn secondary" href="${esc(upiUri)}">Open UPI app</a></p><form class="form" id="paymentForm"><label>UPI transaction ID / UTR<input class="field" id="utr" required minlength="8" maxlength="40" placeholder="Enter transaction reference"></label><button id="submitPayment">Submit payment details</button><div class="message" id="paymentMsg"></div></form></section></div>`;
+  root.innerHTML=`${shell("Checkout & payment","Complete your UPI payment, then submit the transaction reference.")}<div class="checkout"><section class="panel"><div class="eyebrow">Order summary</div><h2>${esc(b.title)}</h2><p class="muted">By ${esc(b.author||"BookVault")}</p><h2>${money(b.price)}</h2><div class="notice">Please pay the exact amount. Your book will be unlocked only after an administrator verifies your payment.</div></section><section class="panel"><div class="eyebrow">Pay using UPI</div><div class="qr" id="qr"><div id="qrCode"></div></div><p style="text-align:center">Pay to <strong>${esc(STORE_UPI_ID)}</strong></p><p style="text-align:center"><a class="btn secondary" href="${esc(upiUri)}">Open UPI app</a></p><form class="form" id="paymentForm"><label>UPI transaction ID / UTR<input class="field" id="utr" required minlength="8" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Enter transaction reference"></label><button id="submitPayment">Submit payment details</button><div class="message" id="paymentMsg"></div></form></section></div>`;
   if(STORE_UPI_ID!=="your-upi-id@bank"){
     const script=document.createElement("script");script.src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js";script.onload=()=>new QRCode(document.getElementById("qrCode"),{text:upiUri,width:170,height:170});document.head.appendChild(script);
   }else{document.getElementById("qr").innerHTML="<p class='muted'>Set STORE_UPI_ID in this file to display your payment QR.</p>";}
-  document.getElementById("paymentForm").onsubmit=async e=>{e.preventDefault();const utr=document.getElementById("utr").value.trim(),msg=document.getElementById("paymentMsg"),btn=document.getElementById("submitPayment");if(!/^[A-Za-z0-9-]{8,40}$/.test(utr)){msg.textContent="Enter a valid transaction reference (8–40 characters).";return;}btn.disabled=true;try{await addDoc(collection(db,"users",currentUser.uid,"requests"),{bookId:b.id,bookTitle:b.title,amount:Number(b.price),currency:"INR",paymentMethod:"UPI",upiReference:utr,status:"pending",createdAt:serverTimestamp()});msg.style.color="var(--green)";msg.textContent="Details submitted. Your payment is awaiting verification.";btn.textContent="Submitted";}catch(err){msg.textContent="Could not submit. "+err.message;btn.disabled=false;}};
+  document.getElementById("paymentForm").onsubmit=async e=>{
+    e.preventDefault();
+    const utr=document.getElementById("utr").value.trim();
+    const msg=document.getElementById("paymentMsg");
+    const btn=document.getElementById("submitPayment");
+    if(!/^[A-Za-z0-9-]{8,40}$/.test(utr)){
+      msg.textContent="Enter a valid transaction reference (8–40 characters).";
+      return;
+    }
+    btn.disabled=true;
+    msg.textContent="";
+    try{
+      await addDoc(collection(db,"users",currentUser.uid,"requests"),{
+        bookId:b.id,
+        bookTitle:b.title,
+        amount:Number(b.price),
+        currency:"INR",
+        paymentMethod:"UPI",
+        upiReference:utr,
+        status:"pending",
+        createdAt:serverTimestamp()
+      });
+      msg.style.color="var(--green)";
+      msg.textContent="Details submitted. Your payment is awaiting manual verification. This does not confirm payment.";
+      btn.textContent="Submitted";
+    }catch(err){
+      console.error("Payment request submission failed:",err);
+      msg.textContent="Could not submit your request. Please try again.";
+      btn.disabled=false;
+    }
+  };
 }
 async function renderForgotPassword() {
     root.innerHTML = `
@@ -1464,6 +1431,8 @@ async function renderReader(){
   if(!b||!owned.has(bookId)){root.innerHTML=empty("This book is not in your library. <a href='?page=library'>Go to My Library</a>");return;}
   root.innerHTML=`${shell("Book reader",esc(b.title))}<section class="reader"><div class="readerbar"><strong id="readerTitle">${esc(b.title)}</strong><button class="secondary" id="prev">← Previous</button><span id="pageLabel">Page 1</span><button class="secondary" id="next">Next →</button><button class="ghost" id="zoomOut">−</button><button class="ghost" id="zoomIn">+</button></div><div class="pdfstage"><canvas id="pdfCanvas"></canvas></div><p id="readerMsg" style="color:white;text-align:center"></p></section>`;
   try{
+    activePdf = null;
+    activeRenderTask = null;
     activePdf = await pdfjsLib.getDocument(b.pdf).promise;
     pageNo = 1;
     await drawPdf();
@@ -1476,7 +1445,36 @@ async function renderReader(){
   document.getElementById("zoomIn").onclick=async()=>{zoom=Math.min(2.2,zoom+.15);if(activePdf)await drawPdf();};
   document.getElementById("zoomOut").onclick=async()=>{zoom=Math.max(.65,zoom-.15);if(activePdf)await drawPdf();};
 }
-async function drawPdf(){const pg=await activePdf.getPage(pageNo),viewport=pg.getViewport({scale:zoom}),canvas=document.getElementById("pdfCanvas");canvas.width=viewport.width;canvas.height=viewport.height;await pg.render({canvasContext:canvas.getContext("2d"),viewport}).promise;document.getElementById("pageLabel").textContent=`${pageNo} / ${activePdf.numPages}`;document.getElementById("readerMsg").textContent="";}
+async function drawPdf(){
+  if(!activePdf) return;
+  const canvas=document.getElementById("pdfCanvas");
+  const message=document.getElementById("readerMsg");
+  if(!canvas||!message) return;
+  if(activeRenderTask){
+    try{activeRenderTask.cancel();}catch(_){}
+    activeRenderTask=null;
+  }
+  const requestedPage=pageNo;
+  try{
+    const pg=await activePdf.getPage(requestedPage);
+    const viewport=pg.getViewport({scale:zoom});
+    const context=canvas.getContext("2d");
+    canvas.width=Math.ceil(viewport.width);
+    canvas.height=Math.ceil(viewport.height);
+    activeRenderTask=pg.render({canvasContext:context,viewport});
+    await activeRenderTask.promise;
+    if(requestedPage!==pageNo) return;
+    document.getElementById("pageLabel").textContent=`${pageNo} / ${activePdf.numPages}`;
+    message.textContent="";
+  }catch(error){
+    if(error?.name!=="RenderingCancelledException"){
+      console.error("PDF page render failed:",error);
+      message.textContent="This page could not be rendered. Please try again.";
+    }
+  }finally{
+    activeRenderTask=null;
+  }
+}
 await new Promise(resolve=>{
   const unsubscribe=onAuthStateChanged(auth,user=>{
     currentUser=user;
