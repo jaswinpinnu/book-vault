@@ -849,9 +849,32 @@ button, .btn, .field { max-width: 100%; }
 <footer>© <span id="year"></span> BookVault · Read more. Dream bigger.</footer>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
-import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, signOut, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
-import { getFirestore, collection, getDocs, addDoc, query, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
-import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
+import {
+  getAuth,
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signOut,
+  GoogleAuthProvider,
+  signInWithPopup,
+  setPersistence,
+  browserLocalPersistence
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+  import {
+  getFirestore,
+  collection,
+  getDocs,
+  addDoc,
+  query,
+  orderBy,
+  serverTimestamp,
+  doc,
+  getDoc,
+  updateDoc,
+  setDoc
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+  import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 import {
     setPersistence,
     browserLocalPersistence
@@ -897,6 +920,57 @@ document.getElementById("logoutBtn").onclick = async () => {
     button.disabled = false;
   }
 };
+  async function approvePayment(customerUid, requestId) {
+  try {
+    const requestRef = doc(
+      db,
+      "users",
+      customerUid,
+      "requests",
+      requestId
+    );
+
+    const requestSnap = await getDoc(requestRef);
+
+    if (!requestSnap.exists()) {
+      throw new Error("Payment request not found");
+    }
+
+    const payment = requestSnap.data();
+    const bookId = payment.bookId;
+
+    if (!bookId) {
+      throw new Error("Book ID missing");
+    }
+
+    // Unlock the book
+    const purchaseRef = doc(
+      db,
+      "users",
+      customerUid,
+      "purchases",
+      bookId
+    );
+
+    await setDoc(purchaseRef, {
+      bookId,
+      bookTitle: payment.bookTitle,
+      status: "approved",
+      purchasedAt: serverTimestamp()
+    });
+
+    // Approve the payment request
+    await updateDoc(requestRef, {
+      status: "approved"
+    });
+
+    alert("Payment approved! Book unlocked.");
+
+  } catch (error) {
+    console.error(error);
+    alert("Approval failed: " + error.message);
+  }
+}
 const MANUAL_BOOKS = [
   {
     id: "mens fashions",
