@@ -869,6 +869,8 @@ import {
   query,
   orderBy,
   serverTimestamp,
+  doc,
+  runTransaction
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
   import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
 const firebaseConfig = {
@@ -1338,37 +1340,89 @@ async function renderCheckout(){
   if(STORE_UPI_ID!=="your-upi-id@bank"){
     const script=document.createElement("script");script.src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js";script.onload=()=>new QRCode(document.getElementById("qrCode"),{text:upiUri,width:170,height:170});document.head.appendChild(script);
   }else{document.getElementById("qr").innerHTML="<p class='muted'>Set STORE_UPI_ID in this file to display your payment QR.</p>";}
-  document.getElementById("paymentForm").onsubmit=async e=>{
-    e.preventDefault();
-    const utr=document.getElementById("utr").value.trim();
-    const msg=document.getElementById("paymentMsg");
-    const btn=document.getElementById("submitPayment");
-    if(!/^[A-Za-z0-9-]{8,40}$/.test(utr)){
-      msg.textContent="Enter a valid transaction reference (8–40 characters).";
-      return;
-    }
-    btn.disabled=true;
-    msg.textContent="";
-    try{
-      await addDoc(collection(db,"users",currentUser.uid,"requests"),{
-        bookId:b.id,
-        bookTitle:b.title,
-        amount:Number(b.price),
-        currency:"INR",
-        paymentMethod:"UPI",
-        upiReference:utr,
-        status:"pending",
-        createdAt:serverTimestamp()
+ 
+document.getElementById("paymentForm").onsubmit = async e => {
+  e.preventDefault();
+
+  const utr = document.getElementById("utr").value.trim();
+  const msg = document.getElementById("paymentMsg");
+  const btn = document.getElementById("submitPayment");
+
+  // Accept 12-digit UPI reference numbers
+  if (!/^[0-9]{12}$/.test(utr)) {
+    msg.style.color = "#e18d79";
+    msg.textContent = "Invalid UTR! Enter a valid 12-digit UPI reference number.";
+    return;
+  }
+
+  // Reject repeated digits: 000000000000, 111111111111 etc.
+  if (/^(\d)\1{11}$/.test(utr)) {
+    msg.textContent = "Invalid UTR! Random or repeated numbers are not accepted.";
+    return;
+  }
+
+  // Reject obvious sequential numbers
+  if (
+    "012345678901".includes(utr) ||
+    "123456789012".includes(utr) ||
+    "987654321098".includes(utr)
+  ) {
+    msg.textContent = "Invalid UTR! Enter your actual payment reference.";
+    return;
+  }
+
+  btn.disabled = true;
+  msg.textContent = "Checking transaction reference...";
+
+  try {
+    const utrRef = doc(db, "paymentReferences", utr);
+    const requestRef = doc(
+      collection(db, "users", currentUser.uid, "requests")
+    );
+
+    await runTransaction(db, async transaction => {
+      const existing = await transaction.get(utrRef);
+
+      if (existing.exists()) {
+        throw new Error(
+          "This UTR has already been submitted. Duplicate payments are rejected."
+        );
+      }
+
+      transaction.set(utrRef, {
+        userId: currentUser.uid,
+        bookId: b.id,
+        createdAt: serverTimestamp()
       });
-      msg.style.color="var(--green)";
-      msg.textContent="Details submitted. Your payment is awaiting manual verification. This does not confirm payment.";
-      btn.textContent="Submitted";
-    }catch(err){
-      console.error("Payment request submission failed:",err);
-      msg.textContent="Could not submit your request. Please try again.";
-      btn.disabled=false;
-    }
-  };
+
+      transaction.set(requestRef, {
+        bookId: b.id,
+        bookTitle: b.title,
+        amount: Number(b.price),
+        currency: "INR",
+        paymentMethod: "UPI",
+        upiReference: utr,
+        status: "pending",
+        createdAt: serverTimestamp()
+      });
+    });
+
+    msg.style.color = "var(--green)";
+    msg.textContent =
+      "Payment reference submitted! Awaiting admin verification.";
+
+    btn.textContent = "Submitted";
+
+  } catch (err) {
+    console.error("Payment submission failed:", err);
+
+    msg.style.color = "#e18d79";
+    msg.textContent = err.message ||
+      "Could not submit payment. Please try again.";
+
+    btn.disabled = false;
+  }
+};
 }
 async function renderForgotPassword() {
     root.innerHTML = `
